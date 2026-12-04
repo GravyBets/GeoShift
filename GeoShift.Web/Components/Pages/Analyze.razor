@@ -22,9 +22,10 @@
             <strong>Drag &amp; drop your KML or KMZ file here</strong>
             <p>Drop a file anywhere in this area, or select one from your computer</p>
             <span class="gs-browse-btn" aria-hidden="true">Browse files <span>↗</span></span>
-            <small class="gs-upload-hint">KML or KMZ · Up to 50 MB</small>
+            <small class="gs-upload-hint">KML or KMZ · Up to 50 MiB (52,428,800 bytes) per upload</small>
             <InputFile @key="_fileInputKey" OnChange="OnFileSelected" accept=".kml,.kmz" disabled="@_isAnalyzing" class="gs-hidden-file-input" aria-label="Select a KML or KMZ file" />
         </div>
+        <p class="gs-note">For KMZ, the upload limit applies to the compressed archive. Extracted KML may be up to 200 MiB (209,715,200 bytes) for analysis, but only 20 MiB (20,971,520 bytes) for CSV preview or export. For both KML and KMZ, CSV conversion also limits the KML XML document to 20,000,000 characters, independently of byte size.</p>
         @if (_selectedFile is not null)
         {
             <div class="gs-file-info"><span aria-hidden="true">📄</span><strong>@_selectedFile.Name</strong><span>· @((_selectedFile.Size / 1024.0).ToString("N1")) KB</span><button type="button" class="gs-clear-file" @onclick="ClearFile" disabled="@_isAnalyzing" aria-label="Clear selected file">✕ Remove</button></div>
@@ -52,6 +53,7 @@
                 <div class="gs-stat"><div class="gs-stat-label">Polygons</div><div class="gs-stat-value">@_result.PolygonCount</div></div>
                 <div class="gs-stat"><div class="gs-stat-label">Folders</div><div class="gs-stat-value">@_result.FolderCount</div></div>
             </div>
+            <p class="gs-note">CSV preview and export require KML XML within 20,000,000 characters (not bytes). KMZ also has a 20 MiB (20,971,520 bytes) extracted-KML limit for conversion. Successful analysis does not guarantee export. If a limit is exceeded, remove unneeded content or split the KML into smaller files; for KMZ, repackage them as separate archives. Tighter compression does not reduce extracted size or XML character count.</p>
             <div class="gs-action-row">
                 <button class="btn btn-outline-primary" @onclick="PreviewCsv" disabled="@_isAnalyzing">
                     @(_isAnalyzing ? "Processing..." : "Preview CSV")
