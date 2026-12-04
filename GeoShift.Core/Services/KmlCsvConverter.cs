@@ -40,8 +40,25 @@ public sealed class KmlCsvConverter
             MaxCharactersInDocument = 20_000_000
         };
 
-        using var reader = XmlReader.Create(stream, settings);
-        var document = XDocument.Load(reader);
+        XDocument document;
+        try
+        {
+            using var reader = XmlReader.Create(stream, settings);
+            document = XDocument.Load(reader);
+        }
+        catch (XmlException exception) when (
+            exception.Message.Contains("MaxCharactersInDocument", StringComparison.Ordinal))
+        {
+            throw new XmlException(
+                "CSV conversion supports KML XML documents up to 20,000,000 characters, " +
+                "whether uploaded as KML or extracted from KMZ. This character limit is " +
+                "separate from compressed upload and extracted KML byte limits. " +
+                "Remove unneeded content or split the KML into smaller files and try again; " +
+                "for KMZ, repackage the smaller KML files into separate archives.",
+                exception,
+                exception.LineNumber,
+                exception.LinePosition);
+        }
 
         if (document.Root?.Name != Kml + "kml")
         {

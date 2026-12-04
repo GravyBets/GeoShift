@@ -20,6 +20,15 @@
 
 <section class="gs-container gs-features" id="how-it-works">
     <div class="gs-section-heading"><div class="gs-eyebrow">THE WORKFLOW</div><h2>From map files to meaningful data.</h2><p>Everything you need to turn geographic exports into something you can work with.</p></div>
+    <div>
+        <h3>Know the limits before exporting</h3>
+        <ul>
+            <li><strong>KMZ compressed upload:</strong> up to 50 MiB (52,428,800 bytes).</li>
+            <li><strong>KML extracted from KMZ:</strong> up to 200 MiB (209,715,200 bytes) for analysis, but only 20 MiB (20,971,520 bytes) for CSV conversion.</li>
+            <li><strong>CSV conversion for both KML and KMZ:</strong> the KML XML document must also stay within 20,000,000 characters. This is a character limit, not a byte limit, and applies independently of the size limits above.</li>
+        </ul>
+        <p>Successful analysis does not guarantee CSV export. If a limit is exceeded, remove unneeded content or split the KML into smaller files before trying again; for KMZ, repackage the smaller KML files into separate archives. Compressing the same KML more tightly does not reduce its extracted size or XML character count.</p>
+    </div>
     <div class="gs-feature-grid">
         <article class="gs-feature"><span class="gs-feature-icon">01</span><h3>Upload &amp; analyze</h3><p>Understand your file's placemarks, geometry, and folders before converting.</p></article>
         <article class="gs-feature"><span class="gs-feature-icon">02</span><h3>Preview with confidence</h3><p>Inspect your columns and see which records are included or skipped.</p></article>
