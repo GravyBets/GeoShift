@@ -160,3 +160,38 @@ html,body { font-family:Inter,"Segoe UI",Arial,sans-serif; background:#f8faff; c
 .gs-upload-hint { color:#8a99ae;font-size:.77rem;margin-top:2px; }
 .gs-dropzone input.gs-hidden-file-input { position:absolute!important;width:1px!important;height:1px!important;padding:0!important;margin:0!important;opacity:0!important;overflow:hidden!important;clip-path:inset(50%)!important;white-space:nowrap!important;pointer-events:none!important; }
 .gs-dropzone:has(input:disabled) { opacity:.7;cursor:wait; }
+
+/* Consistent workspace navigation and progressive disclosure */
+.gs-workflow-nav { display:flex;gap:9px;flex-wrap:wrap;margin:-10px 0 30px; }
+.gs-workflow-nav a { display:inline-flex;align-items:center;padding:9px 14px;border:1px solid var(--gs-line);border-radius:999px;background:#fff;color:#49617e;text-decoration:none;font-size:.83rem;font-weight:700; }
+.gs-workflow-nav a:hover,.gs-workflow-nav a:focus-visible { color:var(--gs-blue);border-color:#a7c3f5;background:#f1f6ff; }
+.gs-secondary-details { border:1px solid var(--gs-line);border-radius:12px;padding:14px 16px;background:#fbfcff; }
+.gs-secondary-details summary { cursor:pointer;color:#3b5b84;font-weight:700; }
+.gs-secondary-details[open] summary { margin-bottom:8px; }
+.gs-workspace-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
+.gs-feature-link { display:inline-block;margin-top:22px;color:var(--gs-blue);font-size:.9rem;font-weight:750;text-decoration:none; }
+.gs-feature-link:hover { text-decoration:underline; }
+.gs-panel { scroll-margin-top:24px; }
+@media(max-width:700px) { .gs-workspace-grid { grid-template-columns:1fr; } .gs-workflow-nav a { flex:1;justify-content:center; } }
+
+/* Duplicate-review controls remain usable with long review sessions. */
+.gs-review-toolbar { display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:16px; }
+.gs-review-actions { display:flex;gap:8px;flex-wrap:wrap; }
+.gs-review-jump { display:flex;align-items:end;gap:9px;flex-wrap:wrap;margin-bottom:18px; }
+.gs-review-jump .form-label { flex-basis:100%;margin-bottom:0;font-size:.84rem;font-weight:650; }
+.gs-review-jump .form-control { width:min(310px,100%); }
+@media(max-width:600px) { .gs-review-actions { width:100%; } .gs-review-actions .btn { flex:1; } .gs-review-jump .form-control { flex:1;min-width:160px; } }
+
+.gs-checkpoint-bar { display:flex;align-items:center;gap:9px;flex-wrap:wrap;margin:0 0 16px; }
+.gs-checkpoint-bar .gs-note { flex-basis:100%;margin:0; }
+.gs-review-dashboard { display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-bottom:20px; }
+.gs-review-dashboard > div { padding:16px;border:1px solid var(--gs-line);border-radius:12px;background:#f8fbff; }
+.gs-review-dashboard strong { display:block;font-size:1.6rem;line-height:1.3;color:#173d72; }
+.gs-review-dashboard span { display:block;font-size:.79rem;color:#536b89; }
+@media(max-width:640px) { .gs-review-dashboard { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+
+/* Review completion breakdown */
+.gs-category-summary { display:grid;gap:14px;padding:18px;border:1px solid var(--gs-line);border-radius:12px;margin:14px 0 18px;background:#fbfcff; }
+.gs-category-heading { display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;font-size:.9rem; }
+.gs-category-heading span { color:#536b89; }
+.gs-category-row progress { display:block;width:100%;height:10px;margin-top:7px;accent-color:#316ac4; }

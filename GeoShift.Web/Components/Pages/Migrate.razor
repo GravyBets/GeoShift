@@ -1,0 +1,1301 @@
+@page "/migrate"
+@rendermode InteractiveServer
+@using GeoShift.Core.Services
+@using Microsoft.AspNetCore.Components.Forms
+@using Microsoft.JSInterop
+@using System.Text
+@using System.Text.Json
+@inject IJSRuntime JS
+
+<PageTitle>Migration Workspace — GeoShift</PageTitle>
+<div class="gs-container gs-workspace">
+    <div class="gs-page-kicker">DATA MIGRATION WORKSPACE</div>
+    <h1 class="gs-page-title">Merge and review your data.</h1>
+    <p class="gs-page-description">Import files, match columns, review duplicates, and export clean data. You decide which records to combine.</p>
+    <div class="gs-checkpoint-bar">
+        <button class="btn btn-outline-primary btn-sm" @onclick="RestoreCheckpoint" disabled="@(_result is null)">Restore saved decisions</button>
+        @if (_result is not null)
+        {
+            <button class="btn btn-outline-secondary btn-sm" @onclick="SaveCheckpoint">Save review progress</button>
+        }
+        <button class="btn btn-link btn-sm" @onclick="ClearCheckpoint">Clear saved review</button>
+        @if (_checkpointNeedsRestore)
+        {
+            @if (!_checkpointOverwriteConfirmed)
+            {
+                <button class="btn btn-outline-warning btn-sm" @onclick="() => _checkpointOverwriteConfirmed = true">Start a new review instead</button>
+            }
+            else
+            {
+                <span class="gs-note">Replace the previous saved checkpoint?</span>
+                <button class="btn btn-warning btn-sm" @onclick="StartFreshCheckpoint">Confirm new review</button>
+                <button class="btn btn-outline-secondary btn-sm" @onclick="() => _checkpointOverwriteConfirmed = false">Cancel</button>
+            }
+        }
+        <span class="gs-note" role="status">@_checkpointMessage</span>
+    </div>
+    <nav class="gs-workflow-nav" aria-label="Migration workflow">
+        <a href="#gs-import">1. Import</a>
+        <a href="#gs-match">2. Match</a>
+        <a href="#gs-report">3. Review</a>
+        <a href="#gs-export">4. Export</a>
+    </nav>
+
+    <section class="gs-panel" id="gs-import">
+        <div class="gs-panel-heading"><h2>Import CSV or Excel files</h2><span class="gs-step">STEP 01</span></div>
+        <div class="gs-dropzone" id="gs-migration-dropzone" role="button" tabindex="0" aria-label="Choose or drop up to three CSV or Excel files">
+            <div class="gs-upload-icon" aria-hidden="true"><svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V3m0 0L7 8m5-5 5 5"/><path d="M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-3"/></svg></div>
+            <strong>Drag &amp; drop CSV or Excel files here</strong>
+            <p>Drop up to three files into this area, or select them from your computer</p>
+            <span class="gs-browse-btn" aria-hidden="true">Browse files <span>↗</span></span>
+            <small class="gs-upload-hint">CSV or XLSX · Up to 3 files · 2 MB each</small>
+            <InputFile @key="_fileInputKey" OnChange="LoadFiles" multiple accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" disabled="@_busy" class="gs-hidden-file-input" aria-label="Select CSV or Excel files" />
+        </div>
+        <p class="gs-note mt-3">Up to 5,000 data rows per file. Excel uses the first worksheet; formula cells are not supported. Files are processed in memory for this preview.</p>
+        @foreach (var dataset in _datasets)
+        {
+            <div class="gs-file-info"><strong>@dataset.Name</strong><span> · @dataset.Rows.Count rows</span></div>
+        }
+    </section>
+
+    @if (_datasets.Count > 0)
+    {
+        <section class="gs-panel" id="gs-match">
+            <div class="gs-panel-heading"><h2>Match identifier columns</h2><span class="gs-step">STEP 02</span></div>
+            <p class="gs-note">Choose the column representing the same identifier in each file. For example, Site # and Location ID.</p>
+            @foreach (var dataset in _datasets)
+            {
+                <div class="mb-3">
+                    <label class="form-label">@dataset.Name</label>
+                    <select class="form-select" value="@dataset.KeyColumn" @onchange="e => SetKey(dataset, e.Value?.ToString())">
+                        @foreach (var column in dataset.Columns)
+                        {
+                            <option value="@column">@column</option>
+                        }
+                    </select>
+                </div>
+            }
+            <div class="border rounded p-3 mb-3">
+                <h4>Saved mapping templates</h4>
+                <p class="gs-note">Reuse mappings for the same file layouts. Templates are stored in this browser, not on the server.</p>
+                <button class="btn btn-outline-secondary mb-2" @onclick="LoadTemplates">Load saved templates</button>
+                @if (_templates.Count > 0)
+                {
+                    <select class="form-select mb-2" @bind="_selectedTemplate">
+                        <option value="">Choose a template</option>
+                        @foreach (var template in _templates)
+                        {
+                            <option value="@template.Name">@template.Name</option>
+                        }
+                    </select>
+                    <button class="btn btn-outline-primary me-2" disabled="@string.IsNullOrWhiteSpace(_selectedTemplate)" @onclick="ApplyTemplate">Apply template</button>
+                    <button class="btn btn-outline-danger" disabled="@string.IsNullOrWhiteSpace(_selectedTemplate)" @onclick="DeleteTemplate">Delete template</button>
+                }
+                <div class="mt-3">
+                    <label class="form-label">Save current mappings as</label>
+                    <input class="form-control mb-2" @bind="_newTemplateName" maxlength="80" placeholder="e.g. Weekly radio inventory" />
+                    <button class="btn btn-outline-primary" disabled="@string.IsNullOrWhiteSpace(_newTemplateName)" @onclick="SaveTemplate">Save mapping template</button>
+                </div>
+                @if (!string.IsNullOrWhiteSpace(_templateMessage))
+                {
+                    <p class="gs-note mt-2">@_templateMessage</p>
+                }
+            </div>
+            <details class="border rounded p-3 mb-3">
+                <summary><strong>Match other column names (optional)</strong></summary>
+                <p class="gs-note mt-2">Give equivalent fields the same output name. GeoShift can suggest likely matches, but nothing changes without your approval.</p>
+                @if (PendingNameSuggestions.Count > 0)
+                {
+                    <div class="border rounded p-3 mb-3">
+                        <strong>Suggested column matches</strong>
+                        @foreach (var suggestion in PendingNameSuggestions)
+                        {
+                            <div class="gs-note mt-2">
+                                @_datasets[suggestion.DatasetIndex].Name:
+                                <strong>@suggestion.SourceColumn</strong> → <strong>@suggestion.SuggestedOutputColumn</strong>
+                            </div>
+                        }
+                        @if (!_confirmMappings)
+                        {
+                            <button class="btn btn-outline-primary mt-3" @onclick="() => _confirmMappings = true">Review suggested changes</button>
+                        }
+                        else
+                        {
+                            <p class="gs-note mt-3">Apply these names to the output? You can still edit them before previewing.</p>
+                            <button class="btn btn-primary me-2" @onclick="ApplyNameSuggestions">Apply suggestions</button>
+                            <button class="btn btn-outline-secondary" @onclick="() => _confirmMappings = false">Cancel</button>
+                        }
+                    </div>
+                }
+                @foreach (var dataset in _datasets)
+                {
+                    <h4 class="mt-3">@dataset.Name</h4>
+                    @foreach (var column in dataset.Columns.Where(column => column != dataset.KeyColumn))
+                    {
+                        <div class="row align-items-center mb-2">
+                            <label class="col-sm-5 col-form-label">@column</label>
+                            <div class="col-sm-7">
+                                <input class="form-control" aria-label="@($"Output name for {column} in {dataset.Name}")"
+                                       value="@dataset.OutputNames[column]"
+                                       @onchange="e => SetOutputName(dataset, column, e.Value?.ToString())" />
+                            </div>
+                        </div>
+                    }
+                }
+            </details>
+            <button class="btn btn-primary" @onclick="PreviewAndCheckCheckpoint" disabled="@_busy">Preview migration →</button>
+        </section>
+    }
+
+    @if (!string.IsNullOrWhiteSpace(_error))
+    {
+        <div class="alert alert-danger" role="alert">@_error</div>
+    }
+
+    @if (_result is not null)
+    {
+        <section class="gs-panel" id="gs-report">
+            <div class="gs-panel-heading"><h2>Migration report</h2><span class="gs-step">STEP 03</span></div>
+            <div class="gs-review-dashboard">
+                <div><strong>@_decisions.Count</strong><span>Combined</span></div>
+                <div><strong>@_skipped.Count</strong><span>Kept separate</span></div>
+                <div><strong>@UnreviewedCount</strong><span>Need a decision</span></div>
+                <div><strong>@_result.Report.OutputRows</strong><span>Output records</span></div>
+            </div>
+            <div class="gs-stats">
+                <div class="gs-stat"><div class="gs-stat-label">Imported</div><div class="gs-stat-value">@_result.Report.ImportedRows</div></div>
+                <div class="gs-stat"><div class="gs-stat-label">Duplicate groups</div><div class="gs-stat-value">@_result.Report.DuplicateGroups</div></div>
+                <div class="gs-stat"><div class="gs-stat-label">Identical</div><div class="gs-stat-value">@CountKind(DuplicateGroupKind.Identical)</div></div>
+                <div class="gs-stat"><div class="gs-stat-label">Missing information</div><div class="gs-stat-value">@CountKind(DuplicateGroupKind.Complementary)</div></div>
+                <div class="gs-stat"><div class="gs-stat-label">Disagreements</div><div class="gs-stat-value">@CountKind(DuplicateGroupKind.Conflicting)</div></div>
+                <div class="gs-stat"><div class="gs-stat-label">Missing keys</div><div class="gs-stat-value">@_result.Report.RowsMissingMatchKeys</div></div>
+            </div>
+            <div class="gs-category-summary" aria-label="Review completion by category">
+                @foreach (var category in new[] {
+                    (Kind: DuplicateGroupKind.Identical, Label: "Identical"),
+                    (Kind: DuplicateGroupKind.Complementary, Label: "Missing information"),
+                    (Kind: DuplicateGroupKind.Conflicting, Label: "Disagreements")
+                })
+                {
+                    var total = CountKind(category.Kind);
+                    var reviewed = CountReviewedKind(category.Kind);
+                    <div class="gs-category-row">
+                        <div class="gs-category-heading"><strong>@category.Label</strong><span>@reviewed of @total reviewed · @(total - reviewed) remaining</span></div>
+                        <progress value="@reviewed" max="@Math.Max(1, total)" aria-label="@($"{category.Label}: {reviewed} of {total} reviewed")"></progress>
+                    </div>
+                }
+            </div>
+            <p class="gs-note">No records are consolidated without your approval.</p>
+            @if (ExactPendingCount > 0)
+            {
+                <div class="border rounded p-3 mb-3">
+                    <strong>@ExactPendingCount identical duplicate groups</strong>
+                    <p class="gs-note">All fields match. Approve these together instead of reviewing each one.</p>
+                    @if (!_confirmExact)
+                    {
+                        <button class="btn btn-outline-primary" @onclick="() => _confirmExact = true">Review exact matches</button>
+                    }
+                    else
+                    {
+                        <p>Combine @ExactPendingCount groups into one record each? Original uploads remain unchanged.</p>
+                        <button class="btn btn-primary me-2" @onclick="ApproveExactMatches">Confirm exact matches</button>
+                        <button class="btn btn-outline-secondary" @onclick="() => _confirmExact = false">Cancel</button>
+                    }
+                </div>
+            }
+            @if (RecoverablePendingCount > 0)
+            {
+                <div class="border rounded p-3 mb-3">
+                    <strong>@RecoverablePendingCount groups with recoverable missing information</strong>
+                    <p class="gs-note">Each proposed value is the only non-empty value for that field across its matching records. Genuine disagreements are excluded.</p>
+                    @if (!_confirmRecoverable)
+                    {
+                        <button class="btn btn-outline-primary" @onclick="() => _confirmRecoverable = true">Review recoverable values</button>
+                    }
+                    else
+                    {
+                        <p><strong>Preview:</strong> @RecoverablePendingCount groups will be combined. The values below will fill empty cells; original files remain unchanged.</p>
+                        <div class="gs-preview-table mb-3" style="max-height:280px;overflow:auto">
+                            <table class="table table-sm">
+                                <thead><tr><th>Identifier</th><th>Field</th><th>Recovered value</th><th>Source</th></tr></thead>
+                                <tbody>
+                                    @foreach (var proposal in RecoverableProposals)
+                                    {
+                                        @foreach (var fill in proposal.Fills)
+                                        {
+                                            var sourceRow = _result.Merged.Rows[fill.Value];
+                                            <tr><td>@string.Join(", ", proposal.Group.Key.Values)</td><td>@fill.Key</td><td>@sourceRow.Columns[fill.Key]</td><td>@sourceRow.SourceDataset · row @sourceRow.SourceRowNumber</td></tr>
+                                        }
+                                    }
+                                </tbody>
+                            </table>
+                        </div>
+                        <p class="gs-note">All @RecoverablePendingCount groups are listed above. Confirm only if the proposed values are correct.</p>
+                        <button class="btn btn-primary me-2" @onclick="ApproveRecoverable" disabled="@(!CanChangeReview)" title="Restore or start a new review if recovery is pending">Approve recoverable groups</button>
+                        <button class="btn btn-outline-secondary" @onclick="() => _confirmRecoverable = false">Cancel</button>
+                    }
+                </div>
+            }
+            @if (UnreviewedCount > 0)
+            {
+                <div class="border rounded p-3 mb-3">
+                    <strong>@UnreviewedCount groups still need a decision</strong>
+                    <p class="gs-note">Keep all remaining groups separate without answering each question. Existing approved merges are preserved.</p>
+                    @if (!_confirmKeepRemaining)
+                    {
+                        <button class="btn btn-outline-secondary" @onclick="() => _confirmKeepRemaining = true">Review keep-all-remaining option</button>
+                    }
+                    else
+                    {
+                        <p>Confirm: @UnreviewedCount groups will remain as separate records. Previously approved merges won't change.</p>
+                        <button class="btn btn-primary me-2" @onclick="KeepRemainingSeparate" disabled="@(!CanChangeReview)" title="Restore or start a new review if recovery is pending">Keep remaining groups separate</button>
+                        <button class="btn btn-outline-secondary" @onclick="() => _confirmKeepRemaining = false">Cancel</button>
+                    }
+                </div>
+            }
+            <details class="gs-secondary-details">
+                <summary>View sample duplicate groups (first 20)</summary>
+                <div class="gs-preview-table mt-3">
+                <table class="table table-hover">
+                    <thead><tr><th>Identifier</th><th>Records</th><th>Review type</th><th>Fields to review</th></tr></thead>
+                    <tbody>
+                        @foreach (var group in _result.Duplicates.Groups.Take(20))
+                        {
+                            <tr>
+                                <td>@string.Join(", ", group.Key.Values)</td>
+                                <td>@group.RowIndices.Count</td>
+                                <td>@DescribeKind(group)</td>
+                                <td>@(group.HasConflicts ? string.Join(", ", group.ConflictingColumns) : "None")</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+                </div>
+            </details>
+        </section>
+
+        <section class="gs-panel">
+            <div class="gs-panel-heading"><h2>Validate data</h2><span class="gs-step">QUALITY CHECK</span></div>
+            <p class="gs-note">Choose which fields must have values. GeoShift checks the current cleaned preview, including any confirmed duplicate decisions. Nothing is edited automatically.</p>
+            <div class="mb-3">
+                @foreach (var column in _result.Merged.Columns)
+                {
+                    <label class="d-inline-block me-3 mb-2">
+                        <input type="checkbox" checked="@_requiredColumns.Contains(column)"
+                               @onchange="e => SetRequiredColumn(column, e.Value is true)" />
+                        @column
+                    </label>
+                }
+            </div>
+            <p><strong>@CurrentValidation.ErrorCount missing required values</strong> · <strong>@CurrentValidation.WarningCount formatting warnings</strong></p>
+            @if (CurrentValidation.Issues.Count == 0)
+            {
+                <p class="gs-note">No issues found under the selected checks.</p>
+            }
+            else
+            {
+                <div class="gs-preview-table">
+                    <table class="table table-hover">
+                        <thead><tr><th>Severity</th><th>Source</th><th>Row</th><th>Column</th><th>Finding</th></tr></thead>
+                        <tbody>
+                            @foreach (var issue in CurrentValidation.Issues.Take(50))
+                            {
+                                <tr>
+                                    <td>@issue.Severity</td>
+                                    <td>@issue.SourceDataset</td>
+                                    <td>@issue.SourceRowNumber</td>
+                                    <td>@issue.Column</td>
+                                    <td>@issue.Message</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+                @if (CurrentValidation.Issues.Count > 50)
+                {
+                    <p class="gs-note">Showing the first 50 of @CurrentValidation.Issues.Count findings.</p>
+                }
+            }
+        </section>
+
+        @if (ReviewComplete || _result.Duplicates.Groups.Count == 0)
+        {
+            <section class="gs-panel">
+                <div class="gs-panel-heading"><h2>Correct flagged values</h2><span class="gs-step">QUALITY CHECK</span></div>
+                <p class="gs-note">Corrections change only the exported preview. Each edit requires confirmation and is recorded in the correction audit.</p>
+                <p><strong>@_corrections.Count approved corrections</strong> · <strong>@CurrentValidation.Issues.Count remaining findings</strong></p>
+                @if (_editingIssue is not null)
+                {
+                    var issue = _editingIssue;
+                    var row = CorrectedRows.Rows.First(r => r.OriginalRowIndex == issue.OriginalRowIndex);
+                    row.Columns.TryGetValue(issue.Column, out var before);
+                    <p><strong>@issue.SourceDataset · row @issue.SourceRowNumber · @issue.Column</strong></p>
+                    <p>Current: <code>@(before ?? "(empty)")</code></p>
+                    <label class="form-label">Replacement value</label>
+                    <input class="form-control mb-2" @bind="_replacementValue" />
+                    <p>Preview: <code>@_replacementValue</code></p>
+                    <button class="btn btn-primary me-2" @onclick="ConfirmCorrection">Confirm correction</button>
+                    <button class="btn btn-outline-secondary" @onclick="CancelCorrection">Cancel</button>
+                }
+                else if (CurrentValidation.Issues.Count > 0)
+                {
+                    var issue = CurrentValidation.Issues[0];
+                    <p><strong>@issue.SourceDataset · row @issue.SourceRowNumber · @issue.Column</strong></p>
+                    <p>@issue.Message</p>
+                    <button class="btn btn-primary" @onclick="() => StartCorrection(issue)">Correct this value</button>
+                    <p class="gs-note mt-2">You can leave a finding unresolved and still export; the validation report will show it.</p>
+                }
+                else
+                {
+                    <p>No remaining validation findings.</p>
+                }
+            </section>
+        }
+
+        <section class="gs-panel">
+            <div class="gs-panel-heading"><h2>Clean up duplicates</h2><span class="gs-step">STEP 04</span></div>
+            @if (!CanChangeReview)
+            {
+                <p class="alert alert-warning" role="status">Review decisions are paused while a saved checkpoint is pending. Use the recovery controls at the top of this page to restore your decisions or confirm a new review.</p>
+            }
+            @if (_checkpointNeedsRestore)
+            {
+                <div class="alert alert-warning" role="alert">
+                    <strong>Review recovery available.</strong> Previous decisions are protected from automatic overwrite.
+                    Restore saved decisions above, or confirm that you want to start a new review.
+                </div>
+            }
+            @if (_result.Duplicates.Groups.Count > 0)
+            {
+                <div class="gs-review-filters" aria-label="Filter duplicate groups">
+                    @foreach (var option in new[] {
+                        ("all", "All", _result.Duplicates.Groups.Count),
+                        ("undecided", "Undecided", UnreviewedCount),
+                        ("identical", "Identical", CountKind(DuplicateGroupKind.Identical)),
+                        ("complementary", "Missing info", CountKind(DuplicateGroupKind.Complementary)),
+                        ("conflicting", "Disagreements", CountKind(DuplicateGroupKind.Conflicting)),
+                        ("combined", "Combined", _decisions.Count),
+                        ("separate", "Kept separate", _skipped.Count) })
+                    {
+                        <button type="button" class="btn btn-sm @(_reviewFilter == option.Item1 ? "btn-primary" : "btn-outline-secondary")"
+                                @onclick="() => SetReviewFilter(option.Item1)">@option.Item2 (@option.Item3)</button>
+                    }
+                </div>
+            }
+            @if (_checkpointNeedsRestore)
+            {
+                <p class="gs-note">Review actions are paused until you restore your saved review or confirm a fresh start.</p>
+            }
+            else if (_result.Duplicates.Groups.Count == 0)
+            {
+                <p>No duplicate records found.</p>
+            }
+            else if (ReviewComplete)
+            {
+                <h3>No duplicate decisions remaining</h3>
+                <p>All @_result.Duplicates.Groups.Count groups have been either combined or kept separate.</p>
+                <p><strong>@_decisions.Count</strong> combined · <strong>@_skipped.Count</strong> kept separate · <strong>@_result.Report.OutputRows</strong> records in the cleaned preview.</p>
+                <button class="btn btn-outline-secondary" @onclick="ReviewAgain">Review decisions</button>
+            }
+            else
+            {
+                var group = _result.Duplicates.Groups[Math.Min(_reviewIndex, _result.Duplicates.Groups.Count - 1)];
+                var id = group.RowIndices[0];
+                var draft = _drafts[id];
+                <div class="gs-review-toolbar">
+                    <div class="gs-page-kicker">DUPLICATE @(_reviewIndex + 1) OF @_result.Duplicates.Groups.Count · @UnreviewedCount undecided</div>
+                    <div class="gs-review-actions">
+                        <button type="button" class="btn btn-outline-secondary btn-sm" @onclick="PreviousGroup" disabled="@(_reviewIndex == 0)">← Previous</button>
+                        <button type="button" class="btn btn-outline-secondary btn-sm" @onclick="NextGroup" disabled="@(_reviewIndex >= _result.Duplicates.Groups.Count - 1)">Next →</button>
+                        <button type="button" class="btn btn-outline-primary btn-sm" @onclick="JumpToNextUnreviewed" disabled="@(UnreviewedCount == 0)">Next undecided</button>
+                        <button type="button" class="btn btn-outline-primary btn-sm" @onclick="NextFilteredGroup">Next in filter</button>
+                    </div>
+                </div>
+                <div class="gs-review-jump">
+                    <label for="gs-review-id" class="form-label">Find a Site / ID</label>
+                    <input id="gs-review-id" class="form-control" placeholder="Enter exact identifier" @bind="_jumpIdentifier" @bind:event="oninput" />
+                    <button type="button" class="btn btn-outline-primary" @onclick="JumpToIdentifier">Go to record</button>
+                </div>
+                @if (!string.IsNullOrWhiteSpace(_jumpMessage))
+                {
+                    <p class="gs-note" role="status">@_jumpMessage</p>
+                }
+                @if (_decisions.ContainsKey(id))
+                {
+                    <div class="alert alert-info">This group was already combined. Confirm a different choice to replace the decision, or keep the existing result.</div>
+                }
+                else if (_skipped.Contains(id))
+                {
+                    <div class="alert alert-info">This group is currently kept separate. You can review it again and choose to combine it.</div>
+                }
+                <h3 class="mt-2">Site / ID: @string.Join(", ", group.Key.Values)</h3>
+                <div class="progress mb-4" role="progressbar" aria-label="Review progress" aria-valuenow="@(_reviewIndex + 1)" aria-valuemin="0" aria-valuemax="@_result.Duplicates.Groups.Count">
+                    <div class="progress-bar" style="@($"width:{100.0 * (_reviewIndex + 1) / _result.Duplicates.Groups.Count:F1}%")"></div>
+                </div>
+                @if (!_showSummary && group.HasConflicts)
+                {
+                    var column = group.ConflictingColumns[_questionIndex];
+                    var values = group.RowIndices.Select(index =>
+                        _result.Merged.Rows[index].Columns.TryGetValue(column, out var cell) ? cell : null).ToArray();
+                    var hasMissing = values.Any(string.IsNullOrWhiteSpace);
+                    var hasPresent = values.Any(value => !string.IsNullOrWhiteSpace(value));
+                    var fillingGap = hasMissing && hasPresent;
+                    <h4>@(fillingGap ? $"We found missing {column} information" : $"Which {column} value is correct?")</h4>
+                    <p class="gs-note">@(fillingGap
+                        ? "One file has information that another is missing. Choose the value you want to keep. GeoShift won't fill it in without your confirmation."
+                        : "The files disagree. Pick the correct value, or keep both records if you're unsure.")</p>
+                    @foreach (var index in group.RowIndices)
+                    {
+                        var row = _result.Merged.Rows[index];
+                        var value = row.Columns.TryGetValue(column, out var cell) ? cell : null;
+                        <label class="d-block border rounded p-3 mb-2" style="cursor:pointer">
+                            <input type="radio" name="@($"answer-{id}-{_questionIndex}")" checked="@(draft.Sources.TryGetValue(column, out var selected) && selected == index)" @onchange="() => ChooseAnswer(id, column, index)" />
+                            <strong class="ms-2">@(string.IsNullOrWhiteSpace(value) ? "(No value)" : value)</strong>
+                            <span class="gs-note ms-4 d-block">@row.SourceDataset · row @row.SourceRowNumber</span>
+                        </label>
+                    }
+                    <button class="btn btn-primary mt-3" disabled="@(!draft.Sources.ContainsKey(column))" @onclick="NextQuestion">Continue →</button>
+                }
+                else
+                {
+                    <h4>@(group.HasConflicts ? "Does this look right?" : "These records match. Keep one copy?")</h4>
+                    <p class="gs-note">Review every value below before confirming. Empty values stay empty if you selected them. Your uploaded files remain unchanged.</p>
+                    <div class="gs-preview-table mb-3">
+                        <table class="table table-hover">
+                            <tbody>
+                                @foreach (var column in _result.Merged.Columns)
+                                {
+                                    var row = _result.Merged.Rows[GetSource(id, column)];
+                                    <tr><th scope="row">@column</th><td>@(row.Columns.TryGetValue(column, out var value) ? value : "")</td></tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                    <button class="btn btn-primary" @onclick="() => Approve(id)">Confirm &amp; next →</button>
+                }
+                <div class="mt-3">
+                    <a href="#" @onclick="() => Skip(id)" @onclick:preventDefault="true">I'm not sure — keep both records</a>
+                </div>
+                @if (_questionIndex > 0 || _showSummary)
+                {
+                    <div class="mt-2"><a href="#" @onclick="BackOneStep" @onclick:preventDefault="true">← Change my answer</a></div>
+                }
+                <p class="gs-note mt-4">@_decisions.Count confirmed · @_skipped.Count kept separate · @_result.Report.OutputRows output records</p>
+            }
+        </section>
+        <section class="gs-panel">
+                <div class="gs-panel-heading" id="gs-export"><h2>Download your results</h2><span class="gs-step">STEP 05</span></div>
+                <p><strong>@_result.Report.ImportedRows imported → @_result.Report.OutputRows final records.</strong> @_decisions.Count groups combined; @_skipped.Count kept separate; @UnreviewedCount unreviewed. Original uploads remain unchanged.</p>
+                @if (UnreviewedCount > 0)
+                {
+                    <div class="alert alert-warning" role="status"><strong>Partial review:</strong> @UnreviewedCount duplicate groups remain unreviewed. Their source records are kept separately in this export, and the audit identifies them as "Unreviewed".</div>
+                }
+                <button class="btn btn-primary me-2 mb-2" @onclick="DownloadCleaned">Download cleaned CSV</button>
+                <button class="btn btn-outline-primary me-2 mb-2" @onclick="DownloadCorrections">Download correction audit</button>
+                <button class="btn btn-outline-primary mb-2" @onclick="DownloadAudit">Download audit report</button>
+            </section>
+    }
+</div>
+
+@code {
+    private sealed record CheckpointDecision(int Group, int Keep, Dictionary<string,int> Sources);
+    private sealed record ReviewCheckpoint(string Fingerprint, List<CheckpointDecision> Decisions, List<int> Skipped, int Position);
+    private string? _checkpointMessage;
+    private bool _restoringCheckpoint;
+    private bool _checkpointCleared;
+    private bool _checkpointNeedsRestore;
+    private bool _checkpointOverwriteConfirmed;
+    private string _reviewFilter = "all";
+    private bool CanChangeReview => !_checkpointNeedsRestore && !_restoringCheckpoint;
+    private bool MatchesReviewFilter(DuplicateGroup group)
+    {
+        if (_result is null) return false;
+        var id = group.RowIndices[0];
+        return _reviewFilter switch
+        {
+            "undecided" => !_decisions.ContainsKey(id) && !_skipped.Contains(id),
+            "identical" => DuplicateGroupClassifier.Classify(_result.Merged, group).Kind == DuplicateGroupKind.Identical,
+            "complementary" => DuplicateGroupClassifier.Classify(_result.Merged, group).Kind == DuplicateGroupKind.Complementary,
+            "conflicting" => DuplicateGroupClassifier.Classify(_result.Merged, group).Kind == DuplicateGroupKind.Conflicting,
+            "combined" => _decisions.ContainsKey(id),
+            "separate" => _skipped.Contains(id),
+            _ => true
+        };
+    }
+    private void SetReviewFilter(string filter)
+    {
+        _reviewFilter = filter;
+        if (_result is null) return;
+        var index = _result.Duplicates.Groups.ToList().FindIndex(MatchesReviewFilter);
+        if (index >= 0) JumpToGroup(index);
+        else _jumpMessage = "No groups match this filter.";
+    }
+    private void NextFilteredGroup()
+    {
+        if (_result is null) return;
+        var groups = _result.Duplicates.Groups;
+        for (var offset = 1; offset <= groups.Count; offset++)
+        {
+            var index = (_reviewIndex + offset) % groups.Count;
+            if (MatchesReviewFilter(groups[index])) { JumpToGroup(index); return; }
+        }
+        _jumpMessage = "No groups match this filter.";
+    }
+    private string DatasetFingerprint()
+    {
+        var builder = new StringBuilder();
+        foreach (var dataset in _datasets)
+        {
+            builder.Append(dataset.Name).Append('|').Append(dataset.Rows.Count).Append('|')
+                .Append(dataset.KeyColumn).Append('|');
+            foreach (var column in dataset.Columns)
+                builder.Append(column).Append('=').Append(dataset.OutputNames[column]).Append('|');
+            foreach (var row in dataset.Rows)
+                foreach (var column in dataset.Columns)
+                {
+                    row.TryGetValue(column, out var value);
+                    builder.Append(value?.Length ?? -1).Append(':').Append(value).Append('|');
+                }
+        }
+        return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+            Encoding.UTF8.GetBytes(builder.ToString())));
+    }
+    private async Task SaveCheckpoint()
+    {
+        if (_result is null || _restoringCheckpoint || _checkpointCleared || _checkpointNeedsRestore) return;
+        var groups = _result.Duplicates.Groups;
+        var decisions = groups.Select((g, i) => (g, i))
+            .Where(x => _decisions.ContainsKey(x.g.RowIndices[0]))
+            .Select(x => {
+                var d = _decisions[x.g.RowIndices[0]];
+                return new CheckpointDecision(x.i, d.KeepRowIndex, new Dictionary<string,int>(d.ColumnSources));
+            }).ToList();
+        var skipped = groups.Select((g, i) => (g, i))
+            .Where(x => _skipped.Contains(x.g.RowIndices[0])).Select(x => x.i).ToList();
+        try
+        {
+            await JS.InvokeVoidAsync("geoShiftReviewCheckpoint.save",
+                JsonSerializer.Serialize(new ReviewCheckpoint(DatasetFingerprint(), decisions, skipped, _reviewIndex)));
+            _checkpointMessage = "Progress saved in this tab. Reupload matching files after refreshing to restore it.";
+            _checkpointOverwriteConfirmed = false;
+        }
+        catch (Exception) { _checkpointMessage = "Could not save decisions in this browser tab."; }
+    }
+    private async Task RestoreCheckpoint()
+    {
+        if (_result is null) { _checkpointMessage = "Upload the same files and preview the migration first."; return; }
+        try
+        {
+            var json = await JS.InvokeAsync<string?>("geoShiftReviewCheckpoint.load");
+            if (string.IsNullOrWhiteSpace(json)) { _checkpointMessage = "No saved review in this browser tab."; return; }
+            var saved = JsonSerializer.Deserialize<ReviewCheckpoint>(json);
+            if (saved is null || saved.Fingerprint != DatasetFingerprint())
+            {
+                _checkpointMessage = "Files or column mappings differ from the saved review. No decisions restored.";
+                return;
+            }
+            var groups = _result.Duplicates.Groups;
+            var restored = new Dictionary<int, ConflictResolutionDecision>();
+            foreach (var item in saved.Decisions)
+            {
+                if (item.Group < 0 || item.Group >= groups.Count) return;
+                var g = groups[item.Group];
+                if (!g.RowIndices.Contains(item.Keep) || item.Sources.Any(x =>
+                    !g.RowIndices.Contains(x.Value) || !g.ConflictingColumns.Contains(x.Key))) return;
+                restored[g.RowIndices[0]] = new ConflictResolutionDecision(item.Keep,
+                    new Dictionary<string,int>(item.Sources));
+            }
+            _restoringCheckpoint = true;
+            _decisions.Clear();
+            foreach (var d in restored) _decisions.Add(d.Key, d.Value);
+            _skipped.Clear();
+            foreach (var index in saved.Skipped)
+                if (index >= 0 && index < groups.Count && !_decisions.ContainsKey(groups[index].RowIndices[0]))
+                    _skipped.Add(groups[index].RowIndices[0]);
+            RefreshResolution();
+            _reviewIndex = Math.Clamp(saved.Position, 0, groups.Count);
+            _questionIndex = 0;
+            _showSummary = false;
+            _restoringCheckpoint = false;
+            _checkpointCleared = false;
+            _checkpointNeedsRestore = false;
+            _checkpointOverwriteConfirmed = false;
+            _checkpointMessage = $"Restored {_decisions.Count} merges and {_skipped.Count} keep-separate decisions.";
+        }
+        catch (Exception) { _checkpointMessage = "Could not restore the saved review."; }
+        finally { _restoringCheckpoint = false; }
+    }
+    private async Task ClearCheckpoint()
+    {
+        try
+        {
+            await JS.InvokeVoidAsync("geoShiftReviewCheckpoint.clear");
+            _checkpointCleared = true;
+            _checkpointNeedsRestore = false;
+            _checkpointMessage = "Saved review cleared. Save again to create a new checkpoint.";
+        }
+        catch (Exception) { _checkpointMessage = "Could not clear saved review."; }
+    }
+
+    private async Task CheckExistingCheckpoint()
+    {
+        if (_result is null) return;
+        try
+        {
+            var json = await JS.InvokeAsync<string?>("geoShiftReviewCheckpoint.load");
+            if (string.IsNullOrWhiteSpace(json))
+            {
+                _checkpointNeedsRestore = false;
+                return;
+            }
+            var saved = JsonSerializer.Deserialize<ReviewCheckpoint>(json);
+            if (saved is null)
+            {
+                _checkpointNeedsRestore = true;
+                _checkpointMessage = "Saved review is unreadable. Clear it or confirm a fresh start.";
+                return;
+            }
+            _checkpointNeedsRestore = true;
+            _checkpointMessage = saved.Fingerprint == DatasetFingerprint()
+                ? "Saved review found for these files. Restore it or explicitly start a new review before changing decisions."
+                : "A saved review exists for different files or mappings. It will not be overwritten automatically.";
+        }
+        catch (Exception) { _checkpointNeedsRestore = true; _checkpointMessage = "Could not check saved review. Review changes remain paused."; }
+    }
+
+    private void StartFreshCheckpoint()
+    {
+        if (!_checkpointOverwriteConfirmed || !_checkpointNeedsRestore) return;
+        _checkpointNeedsRestore = false;
+        _checkpointCleared = false;
+        _checkpointOverwriteConfirmed = false;
+        _checkpointMessage = "New review started. Your next decision will replace the previous saved checkpoint.";
+    }
+
+    private sealed record SavedFileMapping(string FileName, string KeyColumn, Dictionary<string, string> OutputNames);
+    private sealed record SavedMappingTemplate(string Name, List<SavedFileMapping> Files);
+
+    private List<SavedMappingTemplate> _templates = [];
+    private string _selectedTemplate = "";
+    private string _newTemplateName = "";
+    private string? _templateMessage;
+
+    private async Task LoadTemplates()
+    {
+        try
+        {
+            var json = await JS.InvokeAsync<string>("geoShiftMappingTemplates.load");
+            _templates = JsonSerializer.Deserialize<List<SavedMappingTemplate>>(json) ?? [];
+            _templateMessage = $"Loaded {_templates.Count} templates from this browser.";
+        }
+        catch (Exception)
+        {
+            _templateMessage = "Could not read saved templates from this browser.";
+        }
+    }
+
+    private async Task SaveTemplate()
+    {
+        var name = _newTemplateName.Trim();
+        if (name.Length == 0 || name.Length > 80 || _datasets.Count == 0) return;
+        await LoadTemplates();
+        if (_templates.Any(t => string.Equals(t.Name, name, StringComparison.OrdinalIgnoreCase)))
+        {
+            _templateMessage = "A template with this name already exists. Choose another name.";
+            return;
+        }
+        var files = _datasets.Select(d => new SavedFileMapping(d.Name, d.KeyColumn,
+            new Dictionary<string, string>(d.OutputNames, StringComparer.OrdinalIgnoreCase))).ToList();
+        _templates.Add(new SavedMappingTemplate(name, files));
+        try
+        {
+            await JS.InvokeVoidAsync("geoShiftMappingTemplates.save", JsonSerializer.Serialize(_templates));
+            _selectedTemplate = name;
+            _newTemplateName = "";
+            _templateMessage = "Mapping template saved in this browser.";
+        }
+        catch (Exception)
+        {
+            _templates.RemoveAll(t => t.Name == name);
+            _templateMessage = "Could not save the template. Browser storage may be disabled.";
+        }
+    }
+
+    private void ApplyTemplate()
+    {
+        var template = _templates.FirstOrDefault(t => t.Name == _selectedTemplate);
+        if (template is null) return;
+        // Validate all files and columns before modifying anything.
+        if (template.Files.Count != _datasets.Count ||
+            template.Files.Any(saved =>
+                !_datasets.Any(current => string.Equals(current.Name, saved.FileName, StringComparison.OrdinalIgnoreCase) &&
+                    current.Columns.Contains(saved.KeyColumn) &&
+                    current.Columns.Count == saved.OutputNames.Count &&
+                    current.Columns.All(column => saved.OutputNames.ContainsKey(column)))))
+        {
+            _templateMessage = "Template does not match these filenames and columns. Nothing was changed.";
+            return;
+        }
+        foreach (var dataset in _datasets)
+        {
+            var saved = template.Files.First(f => string.Equals(f.FileName, dataset.Name, StringComparison.OrdinalIgnoreCase));
+            dataset.KeyColumn = saved.KeyColumn;
+            foreach (var column in dataset.Columns) dataset.OutputNames[column] = saved.OutputNames[column];
+        }
+        _result = null;
+        _requiredColumns.Clear();
+        _drafts.Clear();
+        _decisions.Clear();
+        _skipped.Clear();
+        _reviewIndex = 0;
+        _questionIndex = 0;
+        _showSummary = false;
+        _confirmMappings = false;
+        _templateMessage = "Template applied. Review the mappings before previewing.";
+    }
+
+    private async Task DeleteTemplate()
+    {
+        var template = _templates.FirstOrDefault(t => t.Name == _selectedTemplate);
+        if (template is null) return;
+        var remaining = _templates.Where(t => t.Name != template.Name).ToList();
+        try
+        {
+            await JS.InvokeVoidAsync("geoShiftMappingTemplates.save", JsonSerializer.Serialize(remaining));
+            _templates = remaining;
+            _selectedTemplate = "";
+            _templateMessage = "Template deleted from this browser.";
+        }
+        catch (Exception)
+        {
+            _templateMessage = "Could not delete the template.";
+        }
+    }
+
+    private sealed class UploadedDataset
+    {
+        public required string Name { get; init; }
+        public required IReadOnlyList<IReadOnlyDictionary<string, string?>> Rows { get; init; }
+        public required IReadOnlyList<string> Columns { get; init; }
+        public required string KeyColumn { get; set; }
+        public Dictionary<string, string> OutputNames { get; } = new(StringComparer.OrdinalIgnoreCase);
+    }
+
+    private bool _confirmMappings;
+    private IReadOnlyList<ColumnNameSuggestion> PendingNameSuggestions
+    {
+        get
+        {
+            var candidates = ColumnNameSuggester.Suggest(_datasets.Select(dataset =>
+                new ColumnNameDataset(dataset.Columns, dataset.KeyColumn)).ToArray());
+            return candidates.Where(suggestion =>
+            {
+                var dataset = _datasets[suggestion.DatasetIndex];
+                // Respect manual edits and avoid overwriting an existing target column.
+                return string.Equals(dataset.OutputNames[suggestion.SourceColumn], suggestion.SourceColumn, StringComparison.Ordinal) &&
+                    !dataset.Columns.Where(column => column != suggestion.SourceColumn && column != dataset.KeyColumn)
+                        .Any(column => string.Equals(dataset.OutputNames[column], suggestion.SuggestedOutputColumn, StringComparison.OrdinalIgnoreCase));
+            }).ToArray();
+        }
+    }
+
+    private void ApplyNameSuggestions()
+    {
+        foreach (var suggestion in PendingNameSuggestions)
+            _datasets[suggestion.DatasetIndex].OutputNames[suggestion.SourceColumn] = suggestion.SuggestedOutputColumn;
+        _confirmMappings = false;
+        _result = null;
+        _decisions.Clear();
+        _skipped.Clear();
+        _drafts.Clear();
+    }
+
+    private readonly List<UploadedDataset> _datasets = [];
+    private MigrationWorkflowResult? _result;
+    private string? _error;
+    private bool _busy;
+    private int _fileInputKey;
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        await JS.InvokeVoidAsync("geoShiftSetupDropzone", "gs-migration-dropzone");
+    }
+    private async Task DownloadCleaned()
+    {
+        if (_result is null) return;
+        await DownloadCsv("GeoShift_Cleaned_Data.csv",
+            MigrationCsvExporter.Cleaned(_result.Merged, CorrectedRows));
+    }
+
+    private async Task DownloadCorrections()
+    {
+        if (_result is null) return;
+        var csv = new StringBuilder("Source file,Source row,Column,Original value,Corrected value\r\n");
+        foreach (var change in _corrections.Values.OrderBy(x => x.OriginalRowIndex).ThenBy(x => x.Column))
+        {
+            var row = _result.Resolved.Rows.First(r => r.OriginalRowIndex == change.OriginalRowIndex);
+            csv.AppendLine(string.Join(",", new[] { row.SourceDataset, row.SourceRowNumber.ToString(),
+                change.Column, change.OriginalValue ?? "", change.CorrectedValue ?? "" }
+                .Select(value => "\"" + (value.TrimStart().Length > 0 && "=+-@".Contains(value.TrimStart()[0]) ? "'" : "") +
+                    value.Replace("\"", "\"\"") + "\"")));
+        }
+        await DownloadCsv("GeoShift_Correction_Audit.csv", csv.ToString());
+    }
+
+    private async Task DownloadAudit()
+    {
+        if (_result is null) return;
+        await DownloadCsv("GeoShift_Migration_Audit.csv",
+            MigrationCsvExporter.Audit(_result.Merged, _result.Duplicates, _result.Resolved, _skipped));
+    }
+
+    private async Task DownloadCsv(string name, string csv)
+    {
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes(csv));
+        using var reference = new DotNetStreamReference(stream);
+        await JS.InvokeVoidAsync("geoShiftDownloadFile", name, reference);
+    }
+
+    private readonly Dictionary<(int, string), MigrationCorrection> _corrections = [];
+    private MigrationValidationIssue? _editingIssue;
+    private string _replacementValue = "";
+    private ConflictResolutionResult CorrectedRows => _result is null
+        ? new ConflictResolutionResult([], [])
+        : MigrationCorrectionEngine.Apply(_result.Resolved, _result.Merged.Columns, _corrections.Values.ToArray()).Resolved;
+
+    private void StartCorrection(MigrationValidationIssue issue)
+    {
+        _editingIssue = issue;
+        var row = CorrectedRows.Rows.First(r => r.OriginalRowIndex == issue.OriginalRowIndex);
+        _replacementValue = row.Columns.TryGetValue(issue.Column, out var value) ? value ?? "" : "";
+    }
+
+    private void CancelCorrection() => _editingIssue = null;
+
+    private void ConfirmCorrection()
+    {
+        if (_result is null || _editingIssue is null) return;
+        var issue = _editingIssue;
+        var row = _result.Resolved.Rows.First(r => r.OriginalRowIndex == issue.OriginalRowIndex);
+        row.Columns.TryGetValue(issue.Column, out var original);
+        var key = (issue.OriginalRowIndex, issue.Column.ToUpperInvariant());
+        if (string.Equals(original ?? "", _replacementValue, StringComparison.Ordinal))
+            _corrections.Remove(key);
+        else
+            _corrections[key] = new MigrationCorrection(issue.OriginalRowIndex, issue.Column, original, _replacementValue);
+        _editingIssue = null;
+    }
+
+    private readonly HashSet<string> _requiredColumns = new(StringComparer.OrdinalIgnoreCase);
+    private MigrationValidationResult CurrentValidation => _result is null
+        ? new MigrationValidationResult([])
+        : MigrationValidationEngine.Validate(CorrectedRows, _result.Merged.Columns, _requiredColumns);
+
+    private void SetRequiredColumn(string column, bool required)
+    {
+        if (required) _requiredColumns.Add(column);
+        else _requiredColumns.Remove(column);
+    }
+
+    private int CountReviewedKind(DuplicateGroupKind kind) => _result is null ? 0 :
+        _result.Duplicates.Groups.Count(group =>
+            DuplicateGroupClassifier.Classify(_result.Merged, group).Kind == kind &&
+            (_decisions.ContainsKey(group.RowIndices[0]) || _skipped.Contains(group.RowIndices[0])));
+
+    private int CountKind(DuplicateGroupKind kind) => _result is null ? 0 :
+        _result.Duplicates.Groups.Count(group => DuplicateGroupClassifier.Classify(_result.Merged, group).Kind == kind);
+
+    private string DescribeKind(DuplicateGroup group)
+    {
+        if (_result is null) return "";
+        var classification = DuplicateGroupClassifier.Classify(_result.Merged, group);
+        return classification.Kind switch
+        {
+            DuplicateGroupKind.Identical => "Identical",
+            DuplicateGroupKind.Complementary => "Missing information",
+            _ => "Conflicting values"
+        };
+    }
+
+    private bool _confirmKeepRemaining;
+    private int UnreviewedCount => _result is null ? 0 :
+        _result.Duplicates.Groups.Count(g => !_decisions.ContainsKey(g.RowIndices[0]) && !_skipped.Contains(g.RowIndices[0]));
+    private void KeepRemainingSeparate()
+    {
+        if (_result is null || !_confirmKeepRemaining || !CanChangeReview) return;
+        foreach (var group in _result.Duplicates.Groups)
+        {
+            var id = group.RowIndices[0];
+            if (!_decisions.ContainsKey(id)) _skipped.Add(id);
+        }
+        _confirmKeepRemaining = false;
+        _reviewIndex = _result.Duplicates.Groups.Count;
+        _questionIndex = 0;
+        _showSummary = false;
+        RefreshResolution();
+    }
+
+    private bool _confirmExact;
+    private int ExactPendingCount => _result is null ? 0 : _result.Duplicates.Groups.Count(g => !g.HasConflicts && !_decisions.ContainsKey(g.RowIndices[0]) && !_skipped.Contains(g.RowIndices[0]));
+    private void ApproveExactMatches()
+    {
+        if (_result is null || !CanChangeReview) return;
+        foreach (var group in _result.Duplicates.Groups.Where(g => !g.HasConflicts))
+        {
+            var id = group.RowIndices[0];
+            if (_skipped.Contains(id) || _decisions.ContainsKey(id)) continue;
+            _decisions[id] = new ConflictResolutionDecision(id, new Dictionary<string, int>());
+        }
+        _confirmExact = false;
+        RefreshResolution();
+        while (_reviewIndex < _result.Duplicates.Groups.Count && _decisions.ContainsKey(_result.Duplicates.Groups[_reviewIndex].RowIndices[0])) _reviewIndex++;
+    }
+    private bool _confirmRecoverable;
+    private sealed record RecoverableProposal(DuplicateGroup Group, Dictionary<string, int> Fills);
+    private List<RecoverableProposal> RecoverableProposals
+    {
+        get
+        {
+            var proposals = new List<RecoverableProposal>();
+            if (_result is null) return proposals;
+            foreach (var group in _result.Duplicates.Groups)
+            {
+                var id = group.RowIndices[0];
+                if (_decisions.ContainsKey(id) || _skipped.Contains(id) ||
+                    DuplicateGroupClassifier.Classify(_result.Merged, group).Kind != DuplicateGroupKind.Complementary)
+                    continue;
+                var fills = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                var safe = true;
+                foreach (var column in group.ConflictingColumns)
+                {
+                    var present = group.RowIndices.Where(i =>
+                        _result.Merged.Rows[i].Columns.TryGetValue(column, out var value) &&
+                        !string.IsNullOrWhiteSpace(value)).ToArray();
+                    var unique = present.Select(i => _result.Merged.Rows[i].Columns[column])
+                        .Distinct(StringComparer.Ordinal).ToArray();
+                    if (present.Length == 0 || unique.Length != 1) { safe = false; break; }
+                    fills[column] = present[0];
+                }
+                if (safe && fills.Count > 0) proposals.Add(new RecoverableProposal(group, fills));
+            }
+            return proposals;
+        }
+    }
+    private int RecoverablePendingCount => RecoverableProposals.Count;
+    private void ApproveRecoverable()
+    {
+        if (_result is null || !_confirmRecoverable || !CanChangeReview) return;
+        var proposals = RecoverableProposals;
+        foreach (var proposal in proposals)
+        {
+            var id = proposal.Group.RowIndices[0];
+            _decisions[id] = new ConflictResolutionDecision(id,
+                new Dictionary<string, int>(proposal.Fills, StringComparer.OrdinalIgnoreCase));
+            _skipped.Remove(id);
+        }
+        _confirmRecoverable = false;
+        RefreshResolution();
+        while (_reviewIndex < _result.Duplicates.Groups.Count &&
+               (_decisions.ContainsKey(_result.Duplicates.Groups[_reviewIndex].RowIndices[0]) ||
+                _skipped.Contains(_result.Duplicates.Groups[_reviewIndex].RowIndices[0])))
+            _reviewIndex++;
+        _questionIndex = 0;
+        _showSummary = false;
+    }
+    private int _reviewIndex;
+    private string _jumpIdentifier = "";
+    private string? _jumpMessage;
+    private int _questionIndex;
+    private bool _showSummary;
+    private bool ReviewComplete => _result is not null &&
+        _result.Duplicates.Groups.All(g => _decisions.ContainsKey(g.RowIndices[0]) || _skipped.Contains(g.RowIndices[0]));
+    private readonly HashSet<int> _skipped = [];
+
+    private sealed class DraftDecision
+    {
+        public int KeepRow { get; set; }
+        public Dictionary<string, int> Sources { get; } = new(StringComparer.OrdinalIgnoreCase);
+    }
+    private readonly Dictionary<int, DraftDecision> _drafts = [];
+    private readonly Dictionary<int, ConflictResolutionDecision> _decisions = [];
+
+    private int GetSource(int id, string column) =>
+        _drafts[id].Sources.TryGetValue(column, out var index) ? index : _drafts[id].KeepRow;
+
+    private void ChooseAnswer(int id, string column, int index)
+    {
+        if (_result is null || !CanChangeReview) return;
+        var group = _result.Duplicates.Groups[_reviewIndex];
+        if (!group.RowIndices.Contains(index) || !group.ConflictingColumns.Contains(column)) return;
+        _drafts[id].Sources[column] = index;
+        _decisions.Remove(id);
+        _skipped.Remove(id);
+        _showSummary = false;
+        RefreshResolution();
+    }
+
+    private void BackOneStep()
+    {
+        if (_showSummary) { _showSummary = false; _questionIndex = Math.Max(0, _questionIndex); }
+        else if (_questionIndex > 0) _questionIndex--;
+    }
+
+    private void ReviewAgain()
+    {
+        JumpToGroup(0);
+    }
+
+    private void JumpToGroup(int index)
+    {
+        if (_result is null || index < 0 || index >= _result.Duplicates.Groups.Count) return;
+        _reviewIndex = index;
+        _questionIndex = 0;
+        _showSummary = false;
+        _jumpMessage = null;
+    }
+
+    private void JumpToNextUnreviewed()
+    {
+        if (_result is null) return;
+        var groups = _result.Duplicates.Groups;
+        for (var offset = 1; offset <= groups.Count; offset++)
+        {
+            var index = (_reviewIndex + offset) % groups.Count;
+            var id = groups[index].RowIndices[0];
+            if (_decisions.ContainsKey(id) || _skipped.Contains(id) || !MatchesReviewFilter(groups[index])) continue;
+            JumpToGroup(index);
+            return;
+        }
+        _jumpMessage = "All duplicate groups have a decision.";
+    }
+
+    private void JumpToIdentifier()
+    {
+        if (_result is null || string.IsNullOrWhiteSpace(_jumpIdentifier)) return;
+        var query = _jumpIdentifier.Trim();
+        var index = _result.Duplicates.Groups.ToList().FindIndex(g =>
+            string.Equals(string.Join(", ", g.Key.Values), query, StringComparison.OrdinalIgnoreCase));
+        if (index >= 0) JumpToGroup(index);
+        else _jumpMessage = $"No duplicate group matches '{query}'. Enter the exact Site / ID.";
+    }
+
+    private void NextQuestion()
+    {
+        if (_result is null) return;
+        var group = _result.Duplicates.Groups[_reviewIndex];
+        if (_questionIndex < group.ConflictingColumns.Count - 1)
+            _questionIndex++;
+        else if (group.ConflictingColumns.All(column => _drafts[group.RowIndices[0]].Sources.ContainsKey(column)))
+            _showSummary = true;
+    }
+
+    private void Approve(int id)
+    {
+        if (!CanChangeReview) return;
+        var draft = _drafts[id];
+        if (_result is null) return;
+        var group = _result.Duplicates.Groups[_reviewIndex];
+        if (group.ConflictingColumns.Any(column => !draft.Sources.ContainsKey(column))) return;
+        _decisions[id] = new ConflictResolutionDecision(draft.KeepRow,
+            new Dictionary<string, int>(draft.Sources, StringComparer.OrdinalIgnoreCase));
+        _skipped.Remove(id);
+        RefreshResolution();
+        NextGroup();
+    }
+
+    private void Undo(int id) { if (!CanChangeReview) return; _decisions.Remove(id); RefreshResolution(); }
+    private void Skip(int id)
+    {
+        if (!CanChangeReview) return;
+        _decisions.Remove(id);
+        _skipped.Add(id);
+        RefreshResolution();
+        NextGroup();
+    }
+    private void PreviousGroup()
+    {
+        if (_result is null) return;
+        for (var index = _reviewIndex - 1; index >= 0; index--)
+            if (MatchesReviewFilter(_result.Duplicates.Groups[index])) { JumpToGroup(index); return; }
+    }
+
+    private void NextGroup()
+    {
+        if (_result is null) return;
+        var next = Enumerable.Range(Math.Min(_reviewIndex + 1, _result.Duplicates.Groups.Count),
+            Math.Max(0, _result.Duplicates.Groups.Count - _reviewIndex - 1))
+            .FirstOrDefault(i => MatchesReviewFilter(_result.Duplicates.Groups[i]), -1);
+        if (next >= 0)
+            JumpToGroup(next);
+        else
+        {
+            _reviewIndex = _result.Duplicates.Groups.Count;
+            _questionIndex = 0;
+            _showSummary = false;
+        }
+    }
+    private void ResetDecisions()
+    {
+        if (!CanChangeReview) return;
+        _decisions.Clear();
+        _skipped.Clear();
+        _reviewIndex = 0;
+        _questionIndex = 0;
+        _showSummary = false;
+        RefreshResolution();
+    }
+
+    private void RefreshResolution()
+    {
+        if (_result is null) return;
+        _corrections.Clear();
+        _editingIssue = null;
+        try
+        {
+            var resolved = new ConflictResolutionEngine().Resolve(
+                _result.Merged, _result.Duplicates, _decisions.Values.ToArray());
+            var report = new MigrationReportEngine().Build(_result.Merged, _result.Duplicates, resolved);
+            _result = _result with { Resolved = resolved, Report = report };
+            _error = null;
+            if (!_restoringCheckpoint && !_checkpointCleared) _ = InvokeAsync(SaveCheckpoint);
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidDataException)
+        {
+            _error = ex.Message;
+        }
+    }
+
+
+    private async Task LoadFiles(InputFileChangeEventArgs args)
+    {
+        _busy = true;
+        _error = null;
+        _result = null;
+        _datasets.Clear();
+        _corrections.Clear();
+        _editingIssue = null;
+        _requiredColumns.Clear();
+        _confirmMappings = false;
+        _drafts.Clear();
+        _decisions.Clear();
+        _skipped.Clear();
+        _reviewIndex = 0;
+        _questionIndex = 0;
+        _showSummary = false;
+        _jumpIdentifier = "";
+        _jumpMessage = null;
+        _confirmKeepRemaining = false;
+        _confirmExact = false;
+        _confirmRecoverable = false;
+        try
+        {
+            var files = args.GetMultipleFiles(3);
+            foreach (var file in files)
+            {
+                if (!file.Name.EndsWith(".csv", StringComparison.OrdinalIgnoreCase) &&
+                    !file.Name.EndsWith(".xlsx", StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("Only CSV and XLSX files are supported.");
+                await using var stream = file.OpenReadStream(2 * 1024 * 1024);
+                using var buffer = new MemoryStream();
+                await stream.CopyToAsync(buffer);
+                buffer.Position = 0;
+                IReadOnlyList<IReadOnlyDictionary<string, string?>> rows;
+                if (file.Name.EndsWith(".xlsx", StringComparison.OrdinalIgnoreCase))
+                    rows = MigrationXlsxReader.Read(buffer);
+                else
+                {
+                    using var reader = new StreamReader(buffer);
+                    rows = MigrationCsvReader.Read(reader);
+                }
+                var columns = rows.Count > 0 ? rows[0].Keys.ToArray() : Array.Empty<string>();
+                if (columns.Length == 0)
+                    throw new InvalidDataException($"'{file.Name}' has no data rows.");
+                var uploaded = new UploadedDataset
+                {
+                    Name = file.Name,
+                    Rows = rows,
+                    Columns = columns,
+                    KeyColumn = columns[0]
+                };
+                foreach (var column in columns) uploaded.OutputNames[column] = column;
+                _datasets.Add(uploaded);
+            }
+            if (_datasets.Select(x => x.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count() != _datasets.Count)
+                throw new InvalidDataException("Files must have distinct names.");
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or ArgumentException)
+        {
+            _datasets.Clear();
+            _error = ex.Message;
+        }
+        finally { _busy = false; }
+    }
+
+    private void SetOutputName(UploadedDataset dataset, string column, string? name)
+    {
+        if (!dataset.Columns.Contains(column)) return;
+        dataset.OutputNames[column] = name?.Trim() ?? "";
+        _confirmMappings = false;
+        _result = null;
+        _drafts.Clear();
+        _decisions.Clear();
+        _skipped.Clear();
+    }
+
+    private void SetKey(UploadedDataset dataset, string? column)
+    {
+        if (column is not null && dataset.Columns.Contains(column)) dataset.KeyColumn = column;
+        _confirmMappings = false;
+        _result = null;
+        _drafts.Clear();
+        _decisions.Clear();
+    }
+
+    private async Task PreviewAndCheckCheckpoint()
+    {
+        RunPreview();
+        if (_result is not null) await CheckExistingCheckpoint();
+    }
+
+    private void RunPreview()
+    {
+        _corrections.Clear();
+        _editingIssue = null;
+        _error = null;
+        _result = null;
+        _drafts.Clear();
+        _decisions.Clear();
+        _skipped.Clear();
+        _reviewIndex = 0;
+        _questionIndex = 0;
+        _showSummary = false;
+        _reviewFilter = "all";
+        try
+        {
+            foreach (var dataset in _datasets)
+            {
+                var targets = dataset.Columns.Select(column =>
+                    column == dataset.KeyColumn ? "GeoShift Match Key" : dataset.OutputNames[column]).ToArray();
+                if (targets.Any(string.IsNullOrWhiteSpace))
+                    throw new InvalidDataException($"Every output column in '{dataset.Name}' needs a name.");
+                if (targets.Distinct(StringComparer.OrdinalIgnoreCase).Count() != targets.Length)
+                    throw new InvalidDataException($"'{dataset.Name}' maps multiple columns to the same output name. Give each field a unique name.");
+            }
+            var inputs = _datasets.Select(d => new MigrationWorkflowDataset(
+                d.Name, d.Rows,
+                d.Columns.Select(column => new ColumnMappingRule(column,
+                    column == d.KeyColumn ? "GeoShift Match Key" : d.OutputNames[column])).ToArray())).ToArray();
+            _result = new MigrationWorkflowEngine().Execute(
+                new MigrationWorkflowRequest(inputs, ["GeoShift Match Key"], []));
+            _requiredColumns.Clear();
+            _requiredColumns.Add("GeoShift Match Key");
+            _checkpointCleared = false;
+            _checkpointNeedsRestore = true;
+            foreach (var group in _result.Duplicates.Groups)
+                _drafts.Add(group.RowIndices[0], new DraftDecision { KeepRow = group.RowIndices[0] });
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or ArgumentException)
+        {
+            _error = ex.Message;
+        }
+    }
+}
