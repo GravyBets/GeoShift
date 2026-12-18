@@ -56,7 +56,7 @@
                 <button class="btn btn-outline-primary" @onclick="PreviewCsv" disabled="@_isAnalyzing">
                     @(_isAnalyzing ? "Processing..." : "Preview CSV")
                 </button>
-                <button class="btn btn-success" @onclick="DownloadCsv" disabled="@_isAnalyzing">
+                <button class="btn btn-success" @onclick="DownloadCsv" disabled="@(_isAnalyzing || _conversionResult?.ExportedPointCount == 0)">
                     @(_isAnalyzing ? "Converting..." : "Download CSV ↓")
                 </button>
             </div>
@@ -104,7 +104,27 @@
                 <div class="gs-stat small-stat"><div class="gs-stat-label">Custom columns</div><div class="gs-stat-value">@_conversionResult.CustomColumnCount</div></div>
             </div>
             <div class="gs-quality">
-                @if (_conversionResult.HasWarnings)
+                @if (_conversionResult.ExportedPointCount == 0)
+                {
+                    <div class="alert alert-warning mb-0" role="status">
+                        <strong>This file has no exportable point records.</strong>
+                        <p class="mb-0 mt-2">CSV preview and download are unavailable because no point records would be exported. CSV exports valid points within placemarks, including points nested in MultiGeometry.</p>
+                        @if (_conversionResult.SkippedPointCount > 0)
+                        {
+                            <p class="mb-0 mt-2">Points skipped due to missing or invalid coordinates: @_conversionResult.SkippedPointCount.</p>
+                        }
+                        @if (_conversionResult.ExcludedLineStringCount > 0 || _conversionResult.ExcludedPolygonCount > 0)
+                        {
+                            <p class="mb-0 mt-2">Paths excluded: @_conversionResult.ExcludedLineStringCount. Polygons excluded: @_conversionResult.ExcludedPolygonCount. These geometries are not exported as point records.</p>
+                        }
+                        @if (_conversionResult.SkippedPointCount == 0)
+                        {
+                            <p class="mb-0 mt-2">No point records were found within placemarks for conversion.</p>
+                        }
+                        <p class="mb-0 mt-2">Choose a file containing placemarks with valid point coordinates, or correct the source file and upload it again.</p>
+                    </div>
+                }
+                else if (_conversionResult.HasWarnings)
                 {
                     <div class="alert alert-warning mb-0">
                         <strong>Some data was not exported.</strong>
@@ -238,8 +258,11 @@
                 _ => throw new InvalidDataException("Unsupported file type.")
             };
 
-            _previewRows = CsvPreviewReader.Read(conversion.CsvContent);
             _conversionResult = conversion;
+            if (conversion.ExportedPointCount == 0)
+                return;
+
+            _previewRows = CsvPreviewReader.Read(conversion.CsvContent);
         }
         catch (Exception ex) when (
             ex is IOException or System.Xml.XmlException or InvalidDataException)
@@ -259,6 +282,7 @@
 
         _error = null;
         _conversionResult = null;
+        _previewRows = null;
         _isAnalyzing = true;
 
         try
@@ -284,6 +308,12 @@
                 _ => throw new InvalidDataException(
                     "Unsupported file type.")
             };
+
+            if (conversion.ExportedPointCount == 0)
+            {
+                _conversionResult = conversion;
+                return;
+            }
 
             var bytes = Encoding.UTF8.GetBytes(
                 conversion.CsvContent);
