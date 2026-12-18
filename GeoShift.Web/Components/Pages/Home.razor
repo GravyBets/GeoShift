@@ -32,7 +32,9 @@
         <article class="gs-feature">
             <span class="gs-feature-icon">02</span>
             <h3>Convert geographic files</h3>
-            <p>Analyze Google Earth KML and KMZ files, inspect placemarks and attributes, then convert supported point data to CSV.</p>
+            <p>Upload KML 2.2 or a KMZ containing it, analyze geometry counts, then preview or download point data as CSV. Export includes placemark names, folder paths, latitude, longitude, altitude when present, descriptions, and custom fields from ExtendedData Data/value and SchemaData/SimpleData.</p>
+            <p>Each valid placemark point becomes a CSV row, including points nested in MultiGeometry. Invalid points are skipped; lines and polygons are excluded. Review the conversion summary for exported, skipped, and excluded counts. For KMZ, only one KML entry is read: root-level doc.kml is preferred, otherwise the first .kml entry.</p>
+            <p>Uploads are limited to 50 MiB per KML or compressed KMZ file. KMZ analysis allows up to 200 MiB of extracted KML, but CSV preview and download allow only 20 MiB of extracted KML. CSV conversion for both formats also has a separate 20,000,000-character XML limit. MiB measures bytes (1 MiB = 1,048,576 bytes), not XML characters. Successful analysis does not guarantee conversion; reduce the input if a limit is exceeded.</p>
             <a class="gs-feature-link" href="/analyze">Open converter ↗</a>
         </article>
     </div>
