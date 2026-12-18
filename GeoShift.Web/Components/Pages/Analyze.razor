@@ -22,9 +22,10 @@
             <strong>Drag &amp; drop your KML or KMZ file here</strong>
             <p>Drop a file anywhere in this area, or select one from your computer</p>
             <span class="gs-browse-btn" aria-hidden="true">Browse files <span>↗</span></span>
-            <small class="gs-upload-hint">KML or KMZ · Up to 50 MB</small>
+            <small class="gs-upload-hint">KML or compressed KMZ · Up to 50 MiB</small>
             <InputFile @key="_fileInputKey" OnChange="OnFileSelected" accept=".kml,.kmz" disabled="@_isAnalyzing" class="gs-hidden-file-input" aria-label="Select a KML or KMZ file" />
         </div>
+        <p class="gs-note">CSV exports valid points only. KMZ analysis supports up to 200 MiB of extracted KML; preview and export support up to 20 MiB. Both formats have a separate 20,000,000 XML-character conversion limit. Successful analysis does not guarantee export.</p>
         @if (_selectedFile is not null)
         {
             <div class="gs-file-info"><span aria-hidden="true">📄</span><strong>@_selectedFile.Name</strong><span>· @((_selectedFile.Size / 1024.0).ToString("N1")) KB</span><button type="button" class="gs-clear-file" @onclick="ClearFile" disabled="@_isAnalyzing" aria-label="Clear selected file">✕ Remove</button></div>
@@ -56,7 +57,7 @@
                 <button class="btn btn-outline-primary" @onclick="PreviewCsv" disabled="@_isAnalyzing">
                     @(_isAnalyzing ? "Processing..." : "Preview CSV")
                 </button>
-                <button class="btn btn-success" @onclick="DownloadCsv" disabled="@_isAnalyzing">
+                <button class="btn btn-success" @onclick="DownloadCsv" disabled="@(_isAnalyzing || _conversionResult?.HasExportablePoints == false)">
                     @(_isAnalyzing ? "Converting..." : "Download CSV ↓")
                 </button>
             </div>
@@ -104,7 +105,27 @@
                 <div class="gs-stat small-stat"><div class="gs-stat-label">Custom columns</div><div class="gs-stat-value">@_conversionResult.CustomColumnCount</div></div>
             </div>
             <div class="gs-quality">
-                @if (_conversionResult.HasWarnings)
+                @if (!_conversionResult.HasExportablePoints)
+                {
+                    <div class="alert alert-warning mb-0" role="status">
+                        <strong>This file has no exportable point records.</strong>
+                        <p class="mb-0 mt-2">CSV preview and download are unavailable because no point records would be exported. CSV exports valid points within placemarks, including points nested in MultiGeometry.</p>
+                        @if (_conversionResult.SkippedPointCount > 0)
+                        {
+                            <p class="mb-0 mt-2">Points skipped due to missing or invalid coordinates: @_conversionResult.SkippedPointCount.</p>
+                        }
+                        @if (_conversionResult.ExcludedLineStringCount > 0 || _conversionResult.ExcludedPolygonCount > 0)
+                        {
+                            <p class="mb-0 mt-2">Paths excluded: @_conversionResult.ExcludedLineStringCount. Polygons excluded: @_conversionResult.ExcludedPolygonCount. These geometries are not exported as point records.</p>
+                        }
+                        @if (_conversionResult.SkippedPointCount == 0)
+                        {
+                            <p class="mb-0 mt-2">No point records were found within placemarks for conversion.</p>
+                        }
+                        <p class="mb-0 mt-2">Choose a file containing placemarks with valid point coordinates, or correct the source file and upload it again.</p>
+                    </div>
+                }
+                else if (_conversionResult.HasWarnings)
                 {
                     <div class="alert alert-warning mb-0">
                         <strong>Some data was not exported.</strong>
@@ -183,7 +204,7 @@
 
             if (_selectedFile.Size > MaxFileSize)
             {
-                _error = "File exceeds the 50 MB limit.";
+                _error = "File exceeds the 50 MiB (52,428,800 bytes) upload limit.";
                 return;
             }
 
@@ -238,8 +259,11 @@
                 _ => throw new InvalidDataException("Unsupported file type.")
             };
 
-            _previewRows = CsvPreviewReader.Read(conversion.CsvContent);
             _conversionResult = conversion;
+            if (!conversion.HasExportablePoints)
+                return;
+
+            _previewRows = CsvPreviewReader.Read(conversion.CsvContent);
         }
         catch (Exception ex) when (
             ex is IOException or System.Xml.XmlException or InvalidDataException)
@@ -259,6 +283,7 @@
 
         _error = null;
         _conversionResult = null;
+        _previewRows = null;
         _isAnalyzing = true;
 
         try
@@ -284,6 +309,12 @@
                 _ => throw new InvalidDataException(
                     "Unsupported file type.")
             };
+
+            if (!conversion.HasExportablePoints)
+            {
+                _conversionResult = conversion;
+                return;
+            }
 
             var bytes = Encoding.UTF8.GetBytes(
                 conversion.CsvContent);
@@ -315,3 +346,4 @@
         }
     }
 }
+
