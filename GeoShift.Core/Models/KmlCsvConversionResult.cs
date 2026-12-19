@@ -15,8 +15,12 @@ public sealed class KmlCsvConversionResult
 
     public int CustomColumnCount { get; init; }
 
+    // A header can exist even when no records are exportable.
+    public bool HasExportablePoints => ExportedPointCount > 0;
+
     public bool HasWarnings =>
         SkippedPointCount > 0 ||
         ExcludedLineStringCount > 0 ||
         ExcludedPolygonCount > 0;
 }
+
